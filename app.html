@@ -1208,6 +1208,8 @@ function accessPeople(){
   }
   return[...map.values()];
 }
+// lists follow EMP ID order (CMI_2 before CMI_10); blank IDs go last
+const byEmpId=(a,b)=>!a!==!b?(a?-1:1):a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'});
 const levelBadge=v=>h('span',{class:'lvl '+(kind(v)==='Resigned'?'res':hasAccess(v)?'yes':'no')},kind(v));
 function levelControl(a,after){
   if(!isAdmin())return levelBadge(a.x.vals[a.c.n]);
@@ -1250,8 +1252,8 @@ function accessDash(m){
 function appDialog(key){
   const a=apps().find(a=>a.key===key),everyone=h('input',{type:'checkbox',onchange:()=>draw()}),box=h('div',{class:'alist'});
   const draw=()=>{
-    const rows=a.where.filter(w=>inTeam(w.s.name)).flatMap(({s,c})=>s.rows.map(x=>({s,x,c}))).filter(r=>everyone.checked||hasAccess(r.x.vals[r.c.n]));
-    box.replaceChildren(table(['Name','EMP ID','Team','Access'],rows.map(r=>row([val(r.s,r.x,/^emp name$/i),val(r.s,r.x,/^emp\.? ?id$/i),r.s.name,levelControl(r)]))));
+    const rows=a.where.filter(w=>inTeam(w.s.name)).flatMap(({s,c})=>s.rows.map(x=>({s,x,c}))).filter(r=>everyone.checked||hasAccess(r.x.vals[r.c.n])).sort((a,b)=>byEmpId(val(a.s,a.x,/^emp\.? ?id$/i),val(b.s,b.x,/^emp\.? ?id$/i)));
+    box.replaceChildren(table(['S.No','EMP ID','Name','Team','Access'],rows.map((r,i)=>row([i+1,val(r.s,r.x,/^emp\.? ?id$/i),val(r.s,r.x,/^emp name$/i),r.s.name,levelControl(r)]))));
   };
   accessModal(h('h3',{},a.name),h('label',{class:'line'},everyone,' Also show people without access'),box,h('div',{class:'tools'},closeBtn()));draw();
 }
@@ -1261,9 +1263,9 @@ function peopleView(m){
   if(!states.includes(S.status))S.status='All';
   const draw=()=>{
     const list=accessPeople().filter(p=>p.rows.some(r=>inTeam(r.s.name))&&hit(p.name,p.id,p.desig)&&
-      (S.status==='All'||(S.status==='Working'&&!p.resigned)||(S.status==='Resigned'&&p.resigned)||(S.status==='Resigned, still has access'&&p.resigned&&p.active.length)));
+      (S.status==='All'||(S.status==='Working'&&!p.resigned)||(S.status==='Resigned'&&p.resigned)||(S.status==='Resigned, still has access'&&p.resigned&&p.active.length))).sort((a,b)=>byEmpId(a.id,b.id));
     box.replaceChildren(h('p',{class:'empty'},`${list.length} people. Click a name to see or change their access.`),
-      table(['User','EMP ID','Team','Designation','Apps with access','Status'],list.map(p=>row([person(p.name),p.id,p.teams,p.desig,h('strong',{},p.active.length),
+      table(['S.No','EMP ID','User','Team','Designation','Apps with access','Status'],list.map((p,i)=>row([i+1,p.id,person(p.name),p.teams,p.desig,h('strong',{},p.active.length),
         !isAdmin()?badge(p.resigned?'Resigned':'Working'):h('select',{class:'status',onclick:e=>e.stopPropagation(),onchange:e=>{
           const to=e.target.value;e.target.value=p.resigned?'Resigned':'Working';to==='Resigned'?resignAccessDialog([p]):undoResignDialog(p)}},
           ['Working','Resigned'].map(o=>h('option',{selected:o===(p.resigned?'Resigned':'Working')},o)))],()=>personDialog(p.key)))));
