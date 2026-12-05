@@ -16,6 +16,8 @@ SESSION_HOURS = 10
 LOCK = threading.RLock()
 SESSIONS, ONLINE, FAILS = {}, {}, {}
 DATA = HERE / "data"
+SUPER = "Super Admin"
+ADMINS = ("Admin", SUPER)
 # GitHub Codespaces: visitors arrive through GitHub's https forwarder, so they all look "local"
 CLOUD = os.environ.get("CODESPACES") == "true"
 
@@ -50,6 +52,9 @@ def init():
       create table if not exists versions(file_id integer, v integer, at real, by text, note text, counts text, size integer,
                                           primary key(file_id, v));
     """)
+    with c:  # portals set up before the Super Admin role: the first Admin account becomes Super Admin
+        if not c.execute("select 1 from users where role=?", (SUPER,)).fetchone():
+            c.execute("update users set role=? where rowid=(select min(rowid) from users where role='Admin')", (SUPER,))
     c.close()
 
 
@@ -66,7 +71,7 @@ def check_credentials_format(name, password):
 
 def create_user(name, password, role):
     check_credentials_format(name, password)
-    if role not in ("Admin", "User"):
+    if role not in ("User",) + ADMINS:
         raise Err(400, "Unknown role.")
     salt = secrets.token_hex(16)
     try:
@@ -149,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie = SimpleCookie(self.headers.get("Cookie", ""))
         return cookie["session"].value if "session" in cookie else ""
 
-    def user(self, admin=False):
+    def user(self, admin=False, super_admin=False):
         with LOCK:
             s = SESSIONS.get(self.token())
             if not s or s["until"] < time.time():
@@ -157,7 +162,9 @@ class Handler(BaseHTTPRequestHandler):
             rows, _ = query("select name, role from users where name=?", (s["name"],))
         if not rows:
             raise Err(401, "Please log in.")
-        if admin and rows[0]["role"] != "Admin":
+        if super_admin and rows[0]["role"] != SUPER:
+            raise Err(403, "Only the Super Admin can do this.")
+        if admin and rows[0]["role"] not in ADMINS:
             raise Err(403, "Only an Admin can do this.")
         return rows[0]
 
@@ -225,10 +232,10 @@ class Handler(BaseHTTPRequestHandler):
             data = self.payload()
             with LOCK:
                 if query("select 1 from users limit 1")[0]:
-                    raise Err(403, "The Admin account already exists.")
+                    raise Err(403, "The Super Admin account already exists.")
                 if not local:
-                    raise Err(403, "Create the first Admin on the server computer itself.")
-                create_user(data.get("name", "").strip(), data.get("password", ""), "Admin")
+                    raise Err(403, "Create the Super Admin on the server computer itself.")
+                create_user(data.get("name", "").strip(), data.get("password", ""), SUPER)
             return self.json({"ok": True}, headers=self.start_session(data["name"].strip()))
         if method == "POST" and path == "/api/login":
             data = self.payload()
@@ -259,13 +266,21 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 self.user(admin=True)
                 data = self.payload()
-                create_user(data.get("name", "").strip(), data.get("password", ""), data.get("role", "User"))
+                role = data.get("role", "User")
+                if role != "User" and me["role"] != SUPER:
+                    raise Err(403, "Only the Super Admin can create Admin logins.")
+                create_user(data.get("name", "").strip(), data.get("password", ""), role)
                 return self.json({"ok": True})
         m = re.fullmatch(r"/api/users/(.+)", path)
         if m:
             from urllib.parse import unquote
             self.user(admin=True)
             name = unquote(m[1])
+            target = query("select role from users where name=?", (name,))[0]
+            if not target:
+                raise Err(404, "Login not found.")
+            if target[0]["role"] != "User" and me["role"] != SUPER:
+                raise Err(403, "Only the Super Admin can change Admin logins.")
             if method == "PUT":
                 data = self.payload()
                 check_credentials_format("abc", data.get("password", ""))
@@ -281,6 +296,18 @@ class Handler(BaseHTTPRequestHandler):
                 for t, s in list(SESSIONS.items()):
                     if s["name"].lower() == name.lower() and t != self.token():
                         del SESSIONS[t]
+            return self.json({"ok": True})
+
+        # removing a file only hides it; the Super Admin can see and bring back removed files
+        if path == "/api/removed" and method == "GET":
+            self.user(super_admin=True)
+            return self.json(query("""select f.id, f.name, v.v, v.at, v.by from files f join versions v on v.file_id=f.id
+                                      where f.deleted=1 and v.v=(select max(v) from versions where file_id=f.id)
+                                      order by v.at desc""")[0])
+        m = re.fullmatch(r"/api/removed/(\d{1,9})", path)
+        if m and method == "POST":
+            self.user(super_admin=True)
+            query("update files set deleted=0 where id=?", (int(m[1]),))
             return self.json({"ok": True})
 
         if path == "/api/files":
@@ -334,27 +361,27 @@ class Handler(BaseHTTPRequestHandler):
                     add_version(fid, v, body, me["name"], q.get("note", "Saved"), counts_header(self.headers.get("X-Counts")))
                 return self.json({"v": v})
             if not sub and method == "DELETE":
-                self.user(admin=True)
+                self.user(super_admin=True)
                 query("update files set deleted=1 where id=?", (fid,))  # copies stay on disk
                 return self.json({"ok": True})
         raise Err(404, "Not found.")
 
 
 def first_admin():
-    """In Codespaces the first Admin is typed in the terminal, not on the web page."""
+    """In Codespaces the Super Admin is typed in the terminal, not on the web page."""
     if query("select 1 from users limit 1")[0]:
         return
     if not sys.stdin.isatty():
-        sys.exit("No Admin yet. Run 'python3 server.py' in a terminal to create one.")
-    print("\nCreate the first Admin login (the password is not shown while you type).")
+        sys.exit("No Super Admin yet. Run 'python3 server.py' in a terminal to create one.")
+    print("\nCreate the Super Admin login (the password is not shown while you type).")
     while True:
-        name = input("  Admin username: ").strip()
+        name = input("  Super Admin username: ").strip()
         password = getpass.getpass("  Password (8 or more characters): ")
         if password != getpass.getpass("  Type the password again: "):
             print("  The passwords do not match.")
             continue
         try:
-            return create_user(name, password, "Admin")
+            return create_user(name, password, SUPER)
         except Err as e:
             print("  " + e.message)
 
@@ -383,6 +410,8 @@ def main():
     init()
     if CLOUD:
         first_admin()
+    for row in query("select name from users where role=?", (SUPER,))[0]:
+        print(f"Super Admin login: {row['name']}")
     srv = ThreadingHTTPServer(("0.0.0.0" if args.lan else "127.0.0.1", args.port), Handler)
     srv.tls = bool(args.cert)
     if args.cert:
