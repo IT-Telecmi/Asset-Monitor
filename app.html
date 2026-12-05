@@ -301,7 +301,10 @@ function grid(sh,q){
   const cols=[];for(let n=1;n<=max;n++)if(!hidden.has(n))cols.push(n);
   const px_=n=>Math.round((widths[n]||9.14)*7+5), byRow=new Map(sh.rows.map(x=>[x.r,x])), dup=duplicates(book,sh), body=h('tbody');
   const head=n=>sh.cols.find(c=>c.n===n)||{n,name:''};
-  for(let r=1;r<=last;r++){
+  // screen order follows S.No (rows without a number go last); the order inside the Excel file is not changed
+  const sno=snoCol(sh),key=r=>{const t=(byRow.get(r)?.vals[sno.n]||'').trim();return /^\d+(\.\d+)?$/.test(t)?+t:Infinity};
+  const order=Array.from({length:last-1},(_,i)=>i+2);if(sno)order.sort((a,b)=>key(a)===key(b)?a-b:key(a)<key(b)?-1:1);
+  for(const r of [1,...order]){
     const cm=sh.cellsOf(r),x=byRow.get(r);
     if(r>1&&Object.keys(filtersOf(sh)).length&&!(x&&passes(sh,x)))continue;
     if(q&&r>1&&!(x&&cols.some(n=>!isSecret(head(n).name)&&String(cellValue(book,cm[n])).toLowerCase().includes(q))))continue;
@@ -614,7 +617,7 @@ function assetsView(m){
   const draw=()=>{box.replaceChildren(grid(sh,S.q.toLowerCase()));bar.replaceChildren(h('span'),...filterBar(sh).flat().filter(Boolean))};
   m.append(head('Assets',h('button',{onclick:addAsset},'+ Add asset'),h('button',{class:'pri',onclick:()=>form(sh)},'+ Add row to this sheet')),
     h('div',{class:'tabs top'},dataSheets().map(s=>h('button',{class:s===sh?'on':'',onclick:()=>go('assets',{sheet:s.name})},`${s.name} (${s.rows.length})`))),
-    h('div',{class:'tools'},searchBox('Search this sheet',draw),isAdmin()&&h('label',{},h('input',{type:'checkbox',checked:reveal,onchange:e=>{reveal=e.target.checked;draw()}}),' Show passwords and keys'),h('span',{class:'empty'},'Same columns and styling as your Excel. Click a row to view or edit.')),
+    h('div',{class:'tools'},searchBox('Search this sheet',draw),isAdmin()&&h('label',{},h('input',{type:'checkbox',checked:reveal,onchange:e=>{reveal=e.target.checked;draw()}}),' Show passwords and keys'),h('span',{class:'empty'},'Rows are shown in S.No order. Click a row to view or edit.')),
     bar,box);
   draw();
 }
