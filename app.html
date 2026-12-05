@@ -519,7 +519,8 @@ const $=s=>document.querySelector(s);
 const h=(tag,attrs={},...ch)=>{const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(k.startsWith('on'))e[k]=v;else if(v!==false&&v!=null)e.setAttribute(k,v===true?'':v)}for(const c of ch.flat())if(c!=null&&c!==false&&c!=='')e.append(c.nodeType?c:String(c));return e};
 const sheet=n=>book.sheets.find(s=>s.name===n);
 const dataSheets=()=>book.sheets.filter(s=>s.name!==HIST&&s.name!==LOGINS&&s.cols.length);
-const isAdmin=()=>me&&me.role==='Admin';
+const isAdmin=()=>me&&(me.role==='Admin'||me.role==='Super Admin');
+const isSuper=()=>me&&me.role==='Super Admin';
 const col=(sh,re)=>sh.cols.find(c=>re.test(c.name));
 const val=(sh,x,re)=>{const c=col(sh,re);return c?x.vals[c.n].trim():''};
 const who=()=>me?`${me.name} (${me.role})`:'';
@@ -885,10 +886,17 @@ function homeView(m){
       box.replaceChildren(h('h3',{},'Select a file'),table(['File','Last saved','Saved by','Version','Sheets and records','Working now',''],list.map(f=>row([h('strong',{},f.name),timeText(f.at*1000),f.by,f.v,
         h('div',{},Object.entries(f.counts).map(([k,v])=>h('span',{class:'chip'},`${k}: ${v}`))),f.online.join(', ')||'-',
         h('div',{class:'acts'},h('button',{class:'small pri',onclick:()=>openFileById(f.id)},'Open'),h('button',{class:'small',onclick:e=>{e.stopPropagation();versions(f)}},'Saved copies'),
-          isAdmin()&&removeBtn(async()=>{if(!confirm(`Remove "${f.name}" from the portal list? Its saved copies stay on the server computer.`))return;await api('files/'+f.id,{method:'DELETE'});if(current?.id===f.id){current=book=null;dirty=0}render()},'Remove'))]))));
+          isSuper()&&removeBtn(async()=>{if(!confirm(`Remove "${f.name}" from the portal list? Its saved copies are kept and you can bring it back from "Removed files".`))return;await api('files/'+f.id,{method:'DELETE'});if(current?.id===f.id){current=book=null;dirty=0}render()},'Remove'))]))));
     }catch(e){box.replaceChildren(h('p',{class:'error'},e.message))}
   };
-  m.append(head('Files'),drop,input,box);draw();
+  m.append(head('Files',isSuper()&&h('button',{onclick:()=>removedFiles()},'Removed files')),drop,input,
+    h('p',{class:'empty'},'Every upload and save is kept permanently. Only the Super Admin can remove a file from this list, and it can be brought back.'),box);draw();
+}
+async function removedFiles(){
+  let list;try{list=await api('removed')}catch(e){return toast(e.message)}
+  modal(h('h3',{},'Removed files'),list.length?table(['File','Last saved','Saved by','Version',''],list.map(f=>row([f.name,timeText(f.at*1000),f.by,f.v,
+    h('button',{class:'small pri',onclick:async()=>{try{await api('removed/'+f.id,{method:'POST'});$('#dlg').close();render();toast(f.name+' is back in the list.')}catch(e){toast(e.message)}}},'Bring back')]))):h('p',{class:'empty'},'No removed files.'),
+    h('div',{class:'tools'},closeBtn()));
 }
 async function versions(f){
   const list=await api(`files/${f.id}/versions`);
@@ -926,8 +934,8 @@ function loginScreen(first,canSetup,message){
       if(!before){book=current=null;journal=[];dirty=0;view='home'}
       render();
     }catch(x){err.textContent=x.message}
-  }},h('img',{src:LOGO,alt:'TeleCMI'}),h('h2',{},first?'Create the Admin login':'Asset Portal login'),
-    first&&!canSetup?h('p',{class:'no'},'Open the portal on the server computer (http://localhost:8000) to create the first Admin.'):[ul,pl,first&&cl,first&&h('p',{class:'empty'},'Password: at least 8 characters.'),err,h('button',{class:'pri'},first?'Create Admin':'Log in')]));
+  }},h('img',{src:LOGO,alt:'TeleCMI'}),h('h2',{},first?'Create the Super Admin login':'Asset Portal login'),
+    first&&!canSetup?h('p',{class:'no'},'Open the portal on the server computer (http://localhost:8000) to create the Super Admin.'):[ul,pl,first&&cl,first&&h('p',{class:'empty'},'Password: at least 8 characters.'),err,h('button',{class:'pri'},first?'Create Super Admin':'Log in')]));
 }
 async function logout(){
   if(dirty&&!confirm('You have unsaved changes. Log out and discard them?'))return;
@@ -939,13 +947,14 @@ async function loginsView(m){
   let list;try{list=await api('users')}catch(e){return m.append(h('p',{class:'error'},e.message))}
   if(view!=='logins')return;
   const err=h('p',{class:'error'}),[ul,u]=field('Username','text',{autocomplete:'off'}),[pl,p]=field('Password','password',{autocomplete:'new-password'}),[cl,c]=field('Repeat password','password',{autocomplete:'new-password'});
-  const role=h('select',{},h('option',{},'User'),h('option',{},'Admin'));
+  const role=h('select',{},(isSuper()?['User','Admin','Super Admin']:['User']).map(r=>h('option',{},r)));
+  const mayChange=x=>isSuper()||x.role==='User';
   const reset=x=>{const e2=h('p',{class:'error'}),[a,i]=field('New password','password'),[b2,j]=field('Repeat password','password');
     modal(h('h3',{},'Reset password for '+x.name),h('form',{onsubmit:async e=>{e.preventDefault();if(i.value!==j.value)return e2.textContent='The two passwords do not match.';
       try{await api('users/'+encodeURIComponent(x.name),{method:'PUT',json:{password:i.value}});$('#dlg').close();toast('Password reset.')}catch(z){e2.textContent=z.message}}},a,b2,e2,h('div',{class:'tools'},h('button',{class:'pri'},'Reset'),closeBtn('Cancel'))))};
-  m.append(head('Logins'),h('p',{class:'empty'},'Admin: add, edit, remove, assign, resign, see passwords and keys, manage logins. User: view, add and edit.'),
-    table(['Name','Role','Created',''],list.map(x=>row([person(x.name),badge(x.role),x.created,h('div',{class:'acts'},h('button',{class:'small',onclick:()=>reset(x)},'Reset password'),
-      x.name!==me.name&&removeBtn(async()=>{if(!confirm(`Remove the login "${x.name}"?`))return;try{await api('users/'+encodeURIComponent(x.name),{method:'DELETE'});render()}catch(e){toast(e.message)}}))]))),
+  m.append(head('Logins'),h('p',{class:'empty'},'Super Admin: everything an Admin can do, plus manage Admin logins and remove or bring back files. Admin: add, edit, remove records, assign, resign, see passwords and keys, manage User logins. User: view, add and edit.'),
+    table(['Name','Role','Created',''],list.map(x=>row([person(x.name),badge(x.role),x.created,h('div',{class:'acts'},mayChange(x)&&h('button',{class:'small',onclick:()=>reset(x)},'Reset password'),
+      mayChange(x)&&x.name!==me.name&&removeBtn(async()=>{if(!confirm(`Remove the login "${x.name}"?`))return;try{await api('users/'+encodeURIComponent(x.name),{method:'DELETE'});render()}catch(e){toast(e.message)}}))]))),
     h('form',{class:'login',onsubmit:async e=>{e.preventDefault();if(p.value!==c.value)return err.textContent='The two passwords do not match.';
       try{await api('users',{method:'POST',json:{name:u.value.trim(),password:p.value,role:role.value}});render();toast('Login created.')}catch(x){err.textContent=x.message}}},
       h('h3',{},'Create a login'),ul,pl,cl,h('label',{},'Role',role),err,h('button',{class:'pri'},'Create')));
