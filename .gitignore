@@ -1,0 +1,6 @@
+data/
+asset-portal-data/
+*.xlsx
+*.db
+*.pem
+__pycache__/
