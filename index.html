@@ -37,7 +37,8 @@ table.xl{table-layout:fixed;font-family:Calibri,Carlito,sans-serif;font-size:11p
 .layout:has(.sheet){max-width:none}.xl .act{text-align:center;position:sticky;right:0;background:#fff;border-left:1px solid #999}.xl thead th:last-child:not(:first-child){position:sticky}.xl:has(.act) thead th:last-child{right:0;z-index:4}.xl .act select{padding:0 2px;font-size:11px;height:19px;border-radius:4px}select.status{padding:4px 8px}.xl .act button.assign{color:var(--acc);margin-right:4px}.xl .act button{padding:0 6px;font-size:11px;line-height:18px}
 .tabs{display:flex;overflow-x:auto}.tabs button{border-radius:0;border-top:0;white-space:nowrap;background:#e6e6e6}.tabs button.on{background:#fff;color:#107c41;font-weight:700;border-bottom:3px solid #107c41}
 [hidden]{display:none!important}
-button.save{background:#17875a;border-color:#17875a;color:#fff}.saved{border-bottom:1px solid var(--line);margin-bottom:16px}
+.acts{display:flex;gap:4px;white-space:nowrap}.badge.uploaded{background:#e0ecfd;color:#1d4f9c}.badge.saved{background:#dff4ea;color:#11663f}
+button.save{background:#17875a;border-color:#17875a;color:#fff}.savedbox{border-bottom:1px solid var(--line);margin-bottom:16px}
 </style></head><body>
 <header><h1>Asset Monitor</h1><span id="fname"></span><span id="me"></span><button id="logout" hidden>Log out</button><button id="open">Upload Excel</button><button id="discard" class="danger" hidden>Discard</button><button id="keep" class="save" hidden>Save</button><button id="save" class="pri" hidden>Export Excel</button><input id="file" type="file" accept=".xlsx" hidden></header>
 <nav id="nav"></nav><div class="layout"><main id="main"><div class="start"><h2>Upload your asset workbook</h2><p>Choose your Asset Data .xlsx file. It is read on this computer only and nothing is uploaded.</p><p>If you exported from this tool before, upload that latest export: it holds your logins and history.</p><button id="open2" class="pri">Upload Excel</button></div></main></div>
@@ -506,12 +507,12 @@ function assignDialog(item){
 }
 /* ---------- Save (kept in this browser), then Export ---------- */
 let savedBlob=null,savedAt=0,exported=true;
-function idb(mode,run){
+function idb(mode,run,store='s'){
   return new Promise((ok,no)=>{
-    const open=indexedDB.open('assetMonitor',1);
-    open.onupgradeneeded=()=>open.result.createObjectStore('s');
+    const open=indexedDB.open('assetMonitor',2);
+    open.onupgradeneeded=()=>{const db=open.result;if(!db.objectStoreNames.contains('s'))db.createObjectStore('s');if(!db.objectStoreNames.contains('files'))db.createObjectStore('files',{keyPath:'id',autoIncrement:true})};
     open.onerror=()=>no(open.error);
-    open.onsuccess=()=>{const db=open.result,tx=db.transaction('s',mode),req=run(tx.objectStore('s'));tx.oncomplete=()=>{db.close();ok(req.result)};tx.onerror=tx.onabort=()=>{db.close();no(tx.error)}};
+    open.onsuccess=()=>{const db=open.result,tx=db.transaction(store,mode),req=run(tx.objectStore(store));tx.oncomplete=()=>{db.close();ok(req.result)};tx.onerror=tx.onabort=()=>{db.close();no(tx.error)}};
   });
 }
 const storedGet=()=>idb('readonly',s=>s.get('current'));
@@ -529,8 +530,9 @@ let saving=false;
 async function saveData(){
   if(!me||saving)return false;saving=true;
   try{
-    const{blob}=await buildChecked(),at=Date.now();
+    const{blob,again}=await buildChecked(),at=Date.now();
     await storedPut({blob,name:fileName,at,exported:false});
+    try{await keepVersion('Saved',blob,fileName,countsOf(again))}catch{}
     savedBlob=blob;savedAt=at;exported=false;dirty=0;header();toast('Saved. Press "Export Excel" to download the file.');return true;
   }catch(e){toast('Save failed: '+(e?.message||e)+'. Use "Export Excel" so you do not lose your changes.');return false}
   finally{saving=false}
@@ -557,9 +559,57 @@ async function exportExcel(){
 async function showSaved(){ // start screen: carry on from the last save
   let s;try{s=await storedGet()}catch{return}
   const start=$('.start');if(!s||book||!start)return;
-  start.prepend(h('div',{class:'saved'},h('h3',{},'Saved data found'),h('p',{},`${s.name}, saved ${timeText(s.at)}${s.exported?'':' (not exported yet)'}`),
-    h('div',{class:'tools'},h('button',{class:'pri',onclick:async()=>{await use(new File([s.blob],s.name));savedAt=s.at;exported=s.exported;header()}},'Continue with saved data'),
-      h('button',{class:'danger',onclick:async e=>{if(!confirm(s.exported?'Delete the saved copy from this browser?':'This saved data was never exported. Delete it permanently?'))return;await storedDelete();e.target.closest('.saved').remove()}},'Delete saved copy'))));
+  start.prepend(h('div',{class:'savedbox'},h('h3',{},'Saved data found'),h('p',{},`${s.name}, saved ${timeText(s.at)}${s.exported?'':' (not exported yet)'}`),
+    h('div',{class:'tools'},h('button',{class:'pri',onclick:async()=>{await use(new File([s.blob],s.name),true);savedAt=s.at;exported=s.exported;header()}},'Continue with saved data'),
+      h('button',{class:'danger',onclick:async e=>{if(!confirm(s.exported?'Delete the saved copy from this browser?':'This saved data was never exported. Delete it permanently?'))return;await storedDelete();e.target.closest('.savedbox').remove()}},'Delete saved copy'))));
+}
+/* ---------- Files kept in the portal (this browser) for future reference ---------- */
+let justUploaded=null,startCounts={};
+const countsOf=b=>Object.fromEntries(b.sheets.filter(s=>s.name!==HIST&&s.name!==LOGINS).map(s=>[s.name,s.rows.length]));
+async function keepVersion(kind,blob,name,counts){
+  const bytes=new Uint8Array(await blob.arrayBuffer()),hash=bytes.length+':'+sha(bytes).join('.');
+  const all=await idb('readonly',s=>s.getAll(),'files');
+  if(all.some(f=>f.hash===hash))return false;                       // the same file is already kept
+  await idb('readwrite',s=>s.add({kind,blob,name,at:Date.now(),by:who()||'-',hash,counts}),'files');
+  navigator.storage?.persist?.().catch(()=>{});
+  return true;
+}
+async function keepUpload(){
+  const u=justUploaded;justUploaded=null;if(!u)return;
+  try{await keepVersion('Uploaded',u.blob,u.name,u.counts)}catch(e){toast('This upload could not be kept in Files: '+(e?.message||e))}
+}
+function allSheets(){
+  const hist=histRows(),bad=issues();
+  return h('div',{},h('h3',{},'All sheets'),table(['Sheet','Records','Change since opened','Rows to check','Changes logged',''],dataSheets().map(s=>{
+    const diff_=s.rows.length-(startCounts[s.name]??s.rows.length);
+    return row([h('strong',{},s.name),s.rows.length,diff_?h('span',{class:'badge '+(diff_>0?'added':'removed')},(diff_>0?'+':'')+diff_):'0',bad.filter(b=>b[0]===s).length,hist.filter(v=>v[4]===s.name).length,h('button',{class:'small'},'Open')],()=>go('assets',{sheet:s.name}));
+  })));
+}
+function filesView(m){
+  const box=h('div'),admin=isAdmin();
+  const draw=async()=>{
+    let all;try{all=(await idb('readonly',s=>s.getAll(),'files')).sort((a,b)=>b.at-a.at)}catch(e){return box.replaceChildren(h('p',{class:'error'},'This browser cannot keep files here: '+(e?.message||e)))}
+    const names=[...new Set(all.flatMap(f=>Object.keys(f.counts)))];
+    const btn=(label,fn,cls)=>h('button',{class:'small '+(cls||''),onclick:fn},label);
+    const compare=async f=>{try{const list=compareBooks(await loadBook(await f.blob.arrayBuffer()),book);
+      modal(h('h3',{},`${list.length} difference(s): ${f.name} (${timeText(f.at)}) compared with what is open now`),table(['Sheet','Type','EMP ID / Serial','Detail'],list.map(d=>row([d.sheet,d.type,d.key,d.detail]))),h('div',{class:'tools'},closeBtn()))}catch(e){toast('Could not compare: '+e.message)}};
+    box.replaceChildren(h('p',{class:'empty'},`${all.length} file(s) kept. Numbers are records per sheet.`),table(['Date & time','File','Type','Saved by',...names,'Actions'],all.map(f=>row([timeText(f.at),f.name,badge(f.kind),f.by,...names.map(n=>f.counts[n]??'-'),
+      h('div',{class:'acts'},btn('Compare',()=>compare(f)),
+        admin&&btn('Open',async()=>{if(dirty&&!confirm('You have unsaved changes. Discard them and open this file?'))return;await use(new File([f.blob],f.name),true)}),
+        admin&&btn('Download',()=>download(f.blob,f.kind==='Saved'?f.name.replace(/\.xlsx$/i,'')+'_saved.xlsx':f.name)),
+        admin&&btn('Delete',async()=>{if(confirm(`Delete "${f.name}" (${timeText(f.at)}) from the portal? This cannot be undone.`)){await idb('readwrite',s=>s.delete(f.id),'files');draw()}},'danger'))]))));
+  };
+  const add=h('input',{type:'file',accept:'.xlsx',multiple:true,hidden:true,onchange:async e=>{
+    let ok=0,skipped=[];
+    for(const f of e.target.files){
+      try{const b=await loadBook(await f.arrayBuffer());if(!Object.keys(countsOf(b)).length)throw Error('no sheets');if(await keepVersion('Uploaded',f,f.name,countsOf(b)))ok++;else skipped.push(f.name+' (already kept)')}
+      catch(x){skipped.push(f.name+' (not readable)')}
+    }
+    e.target.value='';toast(`${ok} file(s) added.`+(skipped.length?' Skipped: '+skipped.join(', '):''));draw();
+  }});
+  m.append(head('Files',h('button',{class:'pri',onclick:()=>add.click()},'+ Add Excel files')),add,
+    h('p',{class:'empty'},'Every upload and every Save is kept here, in this browser on this computer. Download important versions as a backup.'),box);
+  draw();
 }
 let me=null,reveal=false,filter='',book=null,fileName='',dirty=0,view='over',diff=null,meta={};
 const S={q:'',type:'All',status:'All',loc:'All',dept:'All',sheet:'Live Data',editor:'All',action:'All'};
@@ -585,12 +635,12 @@ async function openFile(){
   if(s&&!s.exported&&!confirm(`Saved data from ${timeText(s.at)} was never exported. Saving another upload will replace it. Continue?`))return;
   $('#file').value='';$('#file').click();
 }
-async function use(f){
+async function use(f,fromPortal){
   let b;
   try{if(!/\.xlsx$/i.test(f.name))throw Error('choose an .xlsx file');b=await loadBook(await f.arrayBuffer());await loadStyles(b)}catch(e){return toast('Upload failed: '+e.message)}
   const live=b.sheets.find(s=>s.name==='Live Data');
   if(!live||!live.cols.some(c=>/^emp id$/i.test(c.name)))return toast('Upload rejected: this file has no "Live Data" sheet with an EMP ID column.');
-  book=b;fileName=f.name;dirty=0;savedBlob=f;savedAt=0;exported=true;me=null;reveal=false;diff=null;view='verify';render();
+  book=b;fileName=f.name;dirty=0;startCounts=countsOf(b);justUploaded=fromPortal?null:{blob:f,name:f.name,counts:countsOf(b)};savedBlob=f;savedAt=0;exported=true;me=null;reveal=false;diff=null;view='verify';render();
 }
 addEventListener('beforeunload',e=>{if(dirty)e.preventDefault()});
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
@@ -615,7 +665,7 @@ function loginScreen(m){
     else{const found=logins().find(x=>x.name.toLowerCase()===name.toLowerCase());
       if(!found||await hashPw(p.value,found.salt)!==found.hash)return err.textContent='Wrong username or password.';
       me={name:found.name,role:found.role}}
-    view='verify';render();
+    view='verify';render();keepUpload();
   }},h('h2',{},first?'Create the Admin login':'Log in'),h('p',{class:'empty'},first?'This file has no logins yet. The first account is the Admin.':fileName),ul,pl,first&&cl,err,first&&h('p',{class:'empty'},'Password: at least 8 characters.'),h('button',{class:'pri'},first?'Create Admin':'Log in')));
 }
 function logout(){me=null;reveal=false;$('#dlg').close();render()}
@@ -698,8 +748,8 @@ function go(v,preset){view=v;Object.assign(S,{q:'',type:'All',status:'All',loc:'
 function render(){
   header();if(!book)return;const nav=$('#nav'),m=$('#main');m.replaceChildren();nav.replaceChildren();
   if(!me)return loginScreen(m);
-  nav.append(...[['over','Monitor'],['users','Users'],['assets','Assets'],['hist','History'],['verify','Upload check'],isAdmin()&&['logins','Logins']].filter(Boolean).map(([id,l])=>h('button',{class:view===id?'on':'',onclick:()=>go(id)},l)));
-  ({over,users,assets:assetsView,hist:historyView,verify:verifyView,logins:loginsView})[view](m);
+  nav.append(...[['over','Monitor'],['users','Users'],['assets','Assets'],['hist','History'],['files','Files'],['verify','Upload check'],isAdmin()&&['logins','Logins']].filter(Boolean).map(([id,l])=>h('button',{class:view===id?'on':'',onclick:()=>go(id)},l)));
+  ({over,users,assets:assetsView,hist:historyView,files:filesView,verify:verifyView,logins:loginsView})[view](m);
 }
 const histRows=()=>{const s=sheet(HIST);return s?[...s.rows].reverse().map(x=>x.vals):[]};
 const histTable=list=>table(['Editor','Date & time','Action','Record','Field','Old value','New value'],list.map(v=>row([person(v[2]),v[1],badge(v[3]),h('div',{},h('strong',{},v[6]||'(no ID)'),h('small',{},v[4])),v[7],h('div',{class:'long',title:v[8]},v[8]),h('div',{class:'long',title:v[9]},v[9])])));
@@ -713,7 +763,7 @@ function over(m){
     h('div',{class:'kpis'},kpi(live?live.rows.length:0,'Active users','blue',()=>go('users')),kpi(all.length,'Assets tracked','blue',()=>go('assets')),kpi(count('In use'),'In use','green',()=>drill('In use')),kpi(count('In stock'),'In stock','blue',()=>drill('In stock')),kpi(count('Faulty'),'Faulty headsets','red',()=>drill('Faulty')),kpi(expired.length,'Expired laptop warranty','red',()=>drill('Warranty expired'))),
     h('div',{class:'grid'},bars('Assets by type',all.map(a=>a.type)),bars('Users by location',live?live.rows.map(x=>val(live,x,/^location$/i)):[]),bars('Users by department',live?live.rows.map(x=>val(live,x,/^department$/i)):[])),
     h('div',{class:'grid two'},countBars('Resigned users by department','Resigned User Data',/^department$/i),countBars('Stock by status','Stock Data',/^status$/i)),
-    h('h3',{},'Latest changes'),histTable(histRows().slice(0,6)));
+    allSheets(),h('h3',{},'Latest changes'),histTable(histRows().slice(0,6)));
 }
 function users(m){
   const live=sheet('Live Data');if(!live)return m.append(h('p',{},'This file has no "Live Data" sheet.'));
